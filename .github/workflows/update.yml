@@ -1,0 +1,36 @@
+name: update-market-report
+
+on:
+  schedule:
+    # GitHub 크론은 UTC 기준이며 수~십수 분 지연될 수 있어 15분 먼저 실행합니다.
+    - cron: "45 0 * * 1-5"   # 09:45 KST → 10시 리포트
+    - cron: "45 3 * * 1-5"   # 12:45 KST → 13시 리포트
+    - cron: "45 6 * * 1-5"   # 15:45 KST → 16시 리포트 (장 마감 후)
+  workflow_dispatch: {}      # 수동 실행 버튼
+
+permissions:
+  contents: write
+
+concurrency:
+  group: market-report
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests beautifulsoup4
+      - run: python generate.py
+      - name: Commit & push
+        run: |
+          git config user.name "market-bot"
+          git config user.email "market-bot@users.noreply.github.com"
+          git add docs
+          if git diff --cached --quiet; then echo "변경 없음"; exit 0; fi
+          git commit -m "report: $(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M') KST"
+          git pull --rebase origin "${GITHUB_REF_NAME}" || true
+          git push
