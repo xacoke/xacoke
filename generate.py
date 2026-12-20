@@ -5,6 +5,8 @@
 각 섹션은 독립적으로 실패해도 나머지는 계속 만들어진다.
 """
 import html
+import json
+import re
 import sys
 import xml.etree.ElementTree as ET
 from datetime import datetime
@@ -16,6 +18,8 @@ import requests
 from bs4 import BeautifulSoup
 
 KST = ZoneInfo("Asia/Seoul")
+TITLE = "규태의 증시 주도 테마 리포트"
+FOOTER = "자동 생성 자료이며 나만 보려고 만든 정보임. 배포 금지."
 ROOT = Path(__file__).parent
 DOCS = ROOT / "docs"
 ARCHIVE = DOCS / "archive"
@@ -48,64 +52,147 @@ def txt(el):
 
 
 # ---------- 데이터 수집 ----------
-def fetch_indices():
-    soup = BeautifulSoup(get(f"{NAVER}/sise/", "euc-kr").text, "html.parser")
+# 네이버 금융 구 페이지(finance.naver.com/sise)가 신규 사이트(stock.naver.com)로 넘어가서
+# JSON API를 우선 사용하고, 실패하면 신규 페이지에 내장된 JSON/호출 주소를 뒤져 보는 방식으로 바꿨다.
+M = "https://m.stock.naver.com"
+NEW = "https://stock.naver.com"
+NAME_KEYS = ("stockName", "itemName", "name")
+RATE_KEYS = ("fluctuationsRatio", "fluctuationRate", "changeRate", "fluctuationsRate", "rate")
+
+
+def jget(url):
+    r = requests.get(url, headers={**HEADERS, "Accept": "application/json, text/plain, */*"}, timeout=20)
+    DEBUG.append(f"GET {url} -> {r.status_code}, {len(r.content)} bytes")
+    r.raise_for_status()
+    return r.json()
+
+
+def walk(o):
+    if isinstance(o, dict):
+        yield o
+        for v in o.values():
+            yield from walk(v)
+    elif isinstance(o, list):
+        for v in o:
+            yield from walk(v)
+
+
+def first(d, keys):
+    low = {str(k).lower(): v for k, v in d.items()}
+    for k in keys:
+        v = low.get(k.lower())
+        if v not in (None, "", [], {}):
+            return v
+    return None
+
+
+def fmt_rate(v):
+    try:
+        f = float(str(v).replace("%", "").replace("+", "").replace(",", "").strip())
+    except ValueError:
+        return str(v)
+    return f"{f:+.2f}%"
+
+
+def rate_num(v):
+    try:
+        return float(str(v).replace("%", "").replace("+", "").replace(",", "").strip())
+    except ValueError:
+        return -999.0
+
+
+def embedded_json(html_text):
     out = []
-    for key, name in (("KOSPI", "코스피"), ("KOSDAQ", "코스닥")):
-        now = txt(soup.select_one(f"#{key}_now"))
-        chg = txt(soup.select_one(f"#{key}_change"))
-        if now:
-            out.append({"name": name, "now": now, "change": chg})
-    if not out:
-        DEBUG.append("indices: 0건 파싱. " + snippet(soup))
+    for m in re.finditer(r"<script[^>]*(?:application/json|__NEXT_DATA__)[^>]*>(.*?)</script>", html_text, re.S):
+        try:
+            out.append(json.loads(m.group(1)))
+        except ValueError:
+            pass
     return out
 
 
-def fetch_themes(limit=10):
-    soup = BeautifulSoup(get(f"{NAVER}/sise/theme.naver", "euc-kr").text, "html.parser")
+def fetch_indices():
+    out = []
+    for key, name in (("KOSPI", "코스피"), ("KOSDAQ", "코스닥")):
+        try:
+            d = jget(f"{M}/api/index/{key}/basic")
+            now = first(d, ["closePrice", "nowValue", "currentPrice"])
+            rate = first(d, ["fluctuationsRatio", "fluctuationRate"])
+            if now:
+                out.append({"name": name, "now": str(now), "change": fmt_rate(rate) if rate is not None else ""})
+        except Exception as ex:  # noqa: BLE001
+            DEBUG.append(f"index {key} 실패: {type(ex).__name__}: {ex}")
+    return out
+
+
+def fetch_gainers(market, limit=10):
+    d = jget(f"{M}/api/stocks/up/{market}?page=1&pageSize={limit}")
     rows = []
-    for tr in soup.select("table.type_1 tr"):
-        name_td = tr.select_one("td.col_type1")
-        if not name_td or not name_td.a:
+    for it in walk(d):
+        name = first(it, ["stockName", "itemName"])
+        price = first(it, ["closePrice", "nowPrice", "currentPrice"])
+        rate = first(it, RATE_KEYS)
+        if not (name and price and rate is not None):
             continue
-        rate = txt(tr.select_one("td.col_type2"))
+        code = first(it, ["itemCode", "stockCode", "code"]) or ""
+        rows.append({
+            "name": str(name),
+            "price": str(price),
+            "rate": fmt_rate(rate),
+            "volume": str(first(it, ["accumulatedTradingVolume", "tradingVolume", "volume"]) or ""),
+            "url": f"{NEW}/domestic/stock/{code}" if code else "#",
+        })
+        if len(rows) >= limit:
+            break
+    if not rows:
+        DEBUG.append(f"gainers {market}: 0건. 응답 키={list(d)[:8] if isinstance(d, dict) else type(d).__name__}")
+    return rows
+
+
+def themes_from_json(obj, limit):
+    rows = []
+    for d in walk(obj):
+        name = first(d, ["themeName", "groupName"])
+        rate = first(d, ["fluctuationsRatio", "fluctuationRate", "changeRate", "groupFluctuationsRatio", "rate"])
+        if not (name and rate is not None):
+            continue
         stocks = []
-        for a in tr.select("a[href*='/item/main']"):
-            n = txt(a)
-            if n and n not in stocks:
-                stocks.append(n)
-        rows.append({
-            "name": txt(name_td),
-            "rate": rate,
-            "stocks": stocks[:3],
-            "url": NAVER + name_td.a["href"] if name_td.a["href"].startswith("/") else name_td.a["href"],
-        })
-        if len(rows) >= limit:
-            break
-    if not rows:
-        DEBUG.append("themes: 0건 파싱. " + snippet(soup))
-    return rows
+        for v in d.values():
+            if isinstance(v, list):
+                for s in v:
+                    if isinstance(s, dict):
+                        n = first(s, NAME_KEYS)
+                        if n and str(n) not in stocks:
+                            stocks.append(str(n))
+        rows.append({"name": str(name), "rate": fmt_rate(rate), "stocks": stocks[:3], "url": f"{NEW}/market/stock/kr/theme"})
+    rows.sort(key=lambda r: rate_num(r["rate"]), reverse=True)
+    return rows[:limit]
 
 
-def fetch_gainers(sosok, limit=10):
-    soup = BeautifulSoup(get(f"{NAVER}/sise/sise_rise.naver?sosok={sosok}", "euc-kr").text, "html.parser")
-    rows = []
-    for tr in soup.select("table.type_2 tr"):
-        tds = tr.find_all("td")
-        if len(tds) < 10 or not tds[1].a:
-            continue
-        rows.append({
-            "name": txt(tds[1]),
-            "price": txt(tds[2]),
-            "rate": txt(tds[4]),
-            "volume": txt(tds[5]),
-            "url": NAVER + tds[1].a["href"],
-        })
-        if len(rows) >= limit:
-            break
-    if not rows:
-        DEBUG.append(f"gainers sosok={sosok}: 0건 파싱. " + snippet(soup))
-    return rows
+def fetch_themes(limit=10):
+    candidates = [
+        f"{M}/api/stocks/theme?page=1&pageSize=50",
+        f"{M}/api/themes?page=1&pageSize=50",
+        f"{M}/api/stocks/themes?page=1&pageSize=50",
+    ]
+    for url in candidates:
+        try:
+            rows = themes_from_json(jget(url), limit)
+            if rows:
+                return rows
+            DEBUG.append(f"themes: {url} 응답은 왔지만 테마 항목 없음")
+        except Exception as ex:  # noqa: BLE001
+            DEBUG.append(f"themes 후보 실패: {type(ex).__name__}: {ex}")
+    # 폴백: 신규 테마 페이지의 내장 JSON을 탐색하고, 호출 주소 단서를 진단 로그에 남긴다
+    r = get(f"{NEW}/market/stock/kr/theme")
+    for obj in embedded_json(r.text):
+        rows = themes_from_json(obj, limit)
+        if rows:
+            return rows
+    urls = sorted(set(re.findall(r"https?://[^\"'\s<>\\]*api[^\"'\s<>\\]*", r.text)))[:12]
+    paths = sorted(set(re.findall(r"[\"'](/api/[^\"'\s<>\\]+)", r.text)))[:12]
+    DEBUG.append(f"themes: 내장 JSON {len(embedded_json(r.text))}개, 테마 없음. API 단서 urls={urls} paths={paths}")
+    return []
 
 
 def fetch_news(queries=("특징주", "코스피 코스닥 증시 주도 테마"), per_query=10):
@@ -203,16 +290,16 @@ def build_html(now, label, idx, themes, gainers, news, errs):
         ) + "</ul>"
 
     return f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>한국 증시 주도 테마 · {e(label)}</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(TITLE)} · {e(label)}</title>
 <style>{CSS}</style></head><body><main>
-<h1>📈 한국 증시 주도 테마 리포트</h1>
+<h1>📈 {e(TITLE)}</h1>
 <div class="meta">{e(now.strftime('%Y-%m-%d (%a) %H:%M'))} KST · {e(label)} · <a href="archive/index.html">지난 리포트</a></div>
 <section><h2>지수</h2><div class="idx">{idx_html or '<span class="err">지수를 가져오지 못했습니다.</span>'}</div></section>
 {sec('🔥 주도 테마 TOP 10', th_html, errs['themes'])}
 {sec('🚀 코스피 상승률 상위', gtable(gainers['kospi']), errs['kospi'])}
 {sec('🚀 코스닥 상승률 상위', gtable(gainers['kosdaq']), errs['kosdaq'])}
 {sec('📰 증시 뉴스 · 특징주', news_html, errs['news'])}
-<footer>데이터: 네이버 금융, Google 뉴스 RSS. 자동 생성 자료이며 투자 판단의 책임은 본인에게 있습니다.
+<footer>데이터: 네이버 금융, Google 뉴스 RSS. {e(FOOTER)}
 <details><summary>진단 로그</summary><pre style="white-space:pre-wrap">{e(chr(10).join(DEBUG))}</pre></details></footer>
 </main></body></html>"""
 
@@ -231,8 +318,8 @@ def main():
     label = "장중 (오전)" if now.hour < 12 else "장중 (오후)" if now.hour < 15 or (now.hour == 15 and now.minute < 30) else "장 마감"
     idx, _ = safe(fetch_indices)
     themes, e1 = safe(fetch_themes)
-    kospi, e2 = safe(fetch_gainers, 0)
-    kosdaq, e3 = safe(fetch_gainers, 1)
+    kospi, e2 = safe(fetch_gainers, "KOSPI")
+    kosdaq, e3 = safe(fetch_gainers, "KOSDAQ")
     news, e4 = safe(fetch_news)
     errs = {"themes": e1, "kospi": e2, "kosdaq": e3, "news": e4}
 
