@@ -149,21 +149,35 @@ def fetch_gainers(market, limit=10):
     return rows
 
 
+def rate_of(d):
+    v = first(d, ["fluctuationsRatio", "fluctuationRate", "changeRate", "groupFluctuationsRatio", "rate"])
+    if v is not None:
+        return v
+    for k, val in d.items():
+        kl = str(k).lower()
+        if ("ratio" in kl or "rate" in kl or "fluctuation" in kl) and isinstance(val, (str, int, float)) and rate_num(val) > -999:
+            return val
+    return None
+
+
 def themes_from_json(obj, limit):
     rows = []
     for d in walk(obj):
-        name = first(d, ["themeName", "groupName"])
-        rate = first(d, ["fluctuationsRatio", "fluctuationRate", "changeRate", "groupFluctuationsRatio", "rate"])
+        if first(d, ["stockName", "itemName"]):
+            continue  # 종목 항목은 제외
+        name = first(d, ["themeName", "groupName", "themeNm", "name", "title"])
+        rate = rate_of(d)
         if not (name and rate is not None):
             continue
         stocks = []
         for v in d.values():
             if isinstance(v, list):
-                for s in v:
-                    if isinstance(s, dict):
-                        n = first(s, NAME_KEYS)
+                for sd in v:
+                    if isinstance(sd, dict):
+                        n = first(sd, NAME_KEYS)
                         if n and str(n) not in stocks:
                             stocks.append(str(n))
+        code = first(d, ["themeNo", "themeId", "groupNo", "no", "id"])
         rows.append({"name": str(name), "rate": fmt_rate(rate), "stocks": stocks[:3], "url": f"{NEW}/market/stock/kr/theme"})
     rows.sort(key=lambda r: rate_num(r["rate"]), reverse=True)
     return rows[:limit]
@@ -177,10 +191,11 @@ def fetch_themes(limit=10):
     ]
     for url in candidates:
         try:
-            rows = themes_from_json(jget(url), limit)
+            data = jget(url)
+            rows = themes_from_json(data, limit)
             if rows:
                 return rows
-            DEBUG.append(f"themes: {url} 응답은 왔지만 테마 항목 없음")
+            DEBUG.append(f"themes: {url} 응답은 왔지만 테마 항목 없음. 샘플={json.dumps(data, ensure_ascii=False)[:900]}")
         except Exception as ex:  # noqa: BLE001
             DEBUG.append(f"themes 후보 실패: {type(ex).__name__}: {ex}")
     # 폴백: 신규 테마 페이지의 내장 JSON을 탐색하고, 호출 주소 단서를 진단 로그에 남긴다
