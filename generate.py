@@ -19,16 +19,28 @@ KST = ZoneInfo("Asia/Seoul")
 ROOT = Path(__file__).parent
 DOCS = ROOT / "docs"
 ARCHIVE = DOCS / "archive"
-HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Safari/537.36"}
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+    "Accept-Language": "ko-KR,ko;q=0.9,en;q=0.5",
+    "Referer": "https://finance.naver.com/",
+}
+DEBUG = []  # 소스별 진단 로그 (리포트 하단에 표시)
 NAVER = "https://finance.naver.com"
 
 
 def get(url, encoding=None):
     r = requests.get(url, headers=HEADERS, timeout=20)
+    DEBUG.append(f"GET {url} -> {r.status_code}, {len(r.content)} bytes, final={r.url}")
     r.raise_for_status()
     if encoding:
         r.encoding = encoding
     return r
+
+
+def snippet(soup, n=200):
+    title = txt(soup.title) if soup.title else "(no title)"
+    body = txt(soup.body)[:n] if soup.body else ""
+    return f"title={title!r} body={body!r}"
 
 
 def txt(el):
@@ -44,6 +56,8 @@ def fetch_indices():
         chg = txt(soup.select_one(f"#{key}_change"))
         if now:
             out.append({"name": name, "now": now, "change": chg})
+    if not out:
+        DEBUG.append("indices: 0건 파싱. " + snippet(soup))
     return out
 
 
@@ -68,6 +82,8 @@ def fetch_themes(limit=10):
         })
         if len(rows) >= limit:
             break
+    if not rows:
+        DEBUG.append("themes: 0건 파싱. " + snippet(soup))
     return rows
 
 
@@ -87,6 +103,8 @@ def fetch_gainers(sosok, limit=10):
         })
         if len(rows) >= limit:
             break
+    if not rows:
+        DEBUG.append(f"gainers sosok={sosok}: 0건 파싱. " + snippet(soup))
     return rows
 
 
@@ -116,6 +134,7 @@ def safe(fn, *args):
         return fn(*args), None
     except Exception as e:  # noqa: BLE001
         print(f"[WARN] {fn.__name__} 실패: {e}", file=sys.stderr)
+        DEBUG.append(f"{fn.__name__} 예외: {type(e).__name__}: {e}")
         return [], str(e)
 
 
@@ -193,7 +212,8 @@ def build_html(now, label, idx, themes, gainers, news, errs):
 {sec('🚀 코스피 상승률 상위', gtable(gainers['kospi']), errs['kospi'])}
 {sec('🚀 코스닥 상승률 상위', gtable(gainers['kosdaq']), errs['kosdaq'])}
 {sec('📰 증시 뉴스 · 특징주', news_html, errs['news'])}
-<footer>데이터: 네이버 금융, Google 뉴스 RSS. 자동 생성 자료이며 투자 판단의 책임은 본인에게 있습니다.</footer>
+<footer>데이터: 네이버 금융, Google 뉴스 RSS. 자동 생성 자료이며 투자 판단의 책임은 본인에게 있습니다.
+<details><summary>진단 로그</summary><pre style="white-space:pre-wrap">{e(chr(10).join(DEBUG))}</pre></details></footer>
 </main></body></html>"""
 
 
