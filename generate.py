@@ -128,7 +128,7 @@ def fetch_indices():
 # 상승률 상위 필터 (바꾸고 싶으면 여기 숫자만 수정)
 MIN_TRADING_VALUE_EOK = 50      # 거래대금 최소 (억 원) = 현재가 x 거래량
 MIN_VOLUME = 50_000             # 거래량 최소 (주)
-FILTER_NOTE = f"거래대금 {MIN_TRADING_VALUE_EOK}억↑ · 거래량 {MIN_VOLUME // 10000}만주↑ · 우선주/스팩 제외"
+FILTER_NOTE = f"거래대금 {MIN_TRADING_VALUE_EOK}억↑ · 거래량 {MIN_VOLUME // 10000}만주↑ · 우선주/스팩/ETF 제외"
 PREFERRED = re.compile(r"(\d?우[A-C]?|우\(전환\))$")
 
 
@@ -139,8 +139,22 @@ def to_num(v):
         return 0.0
 
 
+# ETF/ETN 브랜드 (이 이름으로 시작하면 제외). 새 브랜드가 보이면 여기에 추가
+ETF_BRANDS = re.compile(
+    r"^(KODEX|TIGER|ACE|SOL|RISE|PLUS|HANARO|KBSTAR|ARIRANG|KOSEF|TIMEFOLIO|WON|1Q|BNK|DAISHIN343|FOCUS|KIWOOM|KoAct|TREX|UNICORN|ITF|TRUSTON|마이티|히어로즈)(?![A-Za-z])",
+    re.I,
+)
+
+
 def is_junk(name):
-    return bool(PREFERRED.search(name)) or "스팩" in name
+    return (
+        bool(PREFERRED.search(name))
+        or "스팩" in name
+        or bool(ETF_BRANDS.match(name))
+        or "ETN" in name.upper()
+        or "레버리지" in name
+        or "인버스" in name
+    )
 
 
 def fetch_gainers(market, limit=10):
@@ -424,4 +438,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
