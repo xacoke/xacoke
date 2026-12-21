@@ -125,25 +125,52 @@ def fetch_indices():
     return out
 
 
+# 상승률 상위 필터 (바꾸고 싶으면 여기 숫자만 수정)
+MIN_TRADING_VALUE_EOK = 50      # 거래대금 최소 (억 원) = 현재가 x 거래량
+MIN_VOLUME = 50_000             # 거래량 최소 (주)
+FILTER_NOTE = f"거래대금 {MIN_TRADING_VALUE_EOK}억↑ · 거래량 {MIN_VOLUME // 10000}만주↑ · 우선주/스팩 제외"
+PREFERRED = re.compile(r"(\d?우[A-C]?|우\(전환\))$")
+
+
+def to_num(v):
+    try:
+        return float(str(v).replace(",", "").strip())
+    except ValueError:
+        return 0.0
+
+
+def is_junk(name):
+    return bool(PREFERRED.search(name)) or "스팩" in name
+
+
 def fetch_gainers(market, limit=10):
-    d = jget(f"{M}/api/stocks/up/{market}?page=1&pageSize={limit}")
-    rows = []
+    d = jget(f"{M}/api/stocks/up/{market}?page=1&pageSize=60")
+    rows, raw = [], 0
     for it in walk(d):
         name = first(it, ["stockName", "itemName"])
         price = first(it, ["closePrice", "nowPrice", "currentPrice"])
         rate = first(it, RATE_KEYS)
         if not (name and price and rate is not None):
             continue
+        raw += 1
+        vol = first(it, ["accumulatedTradingVolume", "tradingVolume", "volume"]) or ""
+        p, v = to_num(price), to_num(vol)
+        if is_junk(str(name)):
+            continue
+        if v and p and (v < MIN_VOLUME or p * v < MIN_TRADING_VALUE_EOK * 1e8):
+            continue
         code = first(it, ["itemCode", "stockCode", "code"]) or ""
         rows.append({
             "name": str(name),
             "price": str(price),
             "rate": fmt_rate(rate),
-            "volume": str(first(it, ["accumulatedTradingVolume", "tradingVolume", "volume"]) or ""),
+            "volume": str(vol),
+            "value": f"{p * v / 1e8:,.0f}억" if (p and v) else "",
             "url": f"{NEW}/domestic/stock/{code}" if code else "#",
         })
         if len(rows) >= limit:
             break
+    DEBUG.append(f"gainers {market}: 원본 {raw}건 → 필터 후 {len(rows)}건")
     if not rows:
         DEBUG.append(f"gainers {market}: 0건. 응답 키={list(d)[:8] if isinstance(d, dict) else type(d).__name__}")
     return rows
@@ -337,10 +364,10 @@ def build_html(now, label, idx, themes, gainers, news, errs):
     def gtable(rows):
         if not rows:
             return ""
-        return "<table><tr><th>종목</th><th class='r'>현재가</th><th class='r'>등락률</th><th class='r'>거래량</th></tr>" + "".join(
+        return "<table><tr><th>종목</th><th class='r'>현재가</th><th class='r'>등락률</th><th class='r'>거래량</th><th class='r'>거래대금</th></tr>" + "".join(
             f'<tr><td><a href="{e(g["url"])}" target="_blank" rel="noopener">{e(g["name"])}</a></td>'
             f'<td class="r">{e(g["price"])}</td><td class="r {cls(g["rate"])}">{e(g["rate"])}</td>'
-            f'<td class="r">{e(g["volume"])}</td></tr>' for g in rows
+            f'<td class="r">{e(g["volume"])}</td><td class="r">{e(g["value"])}</td></tr>' for g in rows
         ) + "</table>"
 
     news_html = ""
@@ -356,8 +383,8 @@ def build_html(now, label, idx, themes, gainers, news, errs):
 <div class="meta">{e(now.strftime('%Y-%m-%d (%a) %H:%M'))} KST · {e(label)} · <a href="archive/index.html">지난 리포트</a></div>
 <section><h2>지수</h2><div class="idx">{idx_html or '<span class="err">지수를 가져오지 못했습니다.</span>'}</div></section>
 {sec('🔥 주도 테마 TOP 10', th_html, errs['themes'])}
-{sec('🚀 코스피 상승률 상위', gtable(gainers['kospi']), errs['kospi'])}
-{sec('🚀 코스닥 상승률 상위', gtable(gainers['kosdaq']), errs['kosdaq'])}
+{sec('🚀 코스피 상승률 상위 <span class="src">(' + FILTER_NOTE + ')</span>', gtable(gainers['kospi']), errs['kospi'])}
+{sec('🚀 코스닥 상승률 상위 <span class="src">(' + FILTER_NOTE + ')</span>', gtable(gainers['kosdaq']), errs['kosdaq'])}
 {sec('📰 증시 뉴스 · 특징주', news_html, errs['news'])}
 <footer>데이터: 네이버 금융, Google 뉴스 RSS. {e(FOOTER)}
 <details><summary>진단 로그</summary><pre style="white-space:pre-wrap">{e(chr(10).join(DEBUG))}</pre></details></footer>
@@ -397,3 +424,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
