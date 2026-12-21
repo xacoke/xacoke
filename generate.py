@@ -177,11 +177,51 @@ def themes_from_json(obj, limit):
                         n = first(sd, NAME_KEYS)
                         if n and str(n) not in stocks:
                             stocks.append(str(n))
-        if not rows:
-            DEBUG.append("themes 첫 항목 원본=" + json.dumps(d, ensure_ascii=False)[:700])
-        rows.append({"name": str(name), "rate": fmt_rate(rate), "stocks": stocks[:3], "url": f"{NEW}/market/stock/kr/theme"})
+        no = first(d, ["no", "themeNo", "themeId", "groupNo"])
+        rows.append({"name": str(name), "rate": fmt_rate(rate), "stocks": stocks[:3], "no": no, "url": f"{NEW}/market/stock/kr/theme"})
     rows.sort(key=lambda r: rate_num(r["rate"]), reverse=True)
     return rows[:limit]
+
+
+def leaders_from(data, n=3):
+    items = []
+    for d in walk(data):
+        name = first(d, ["stockName", "itemName"])
+        rate = rate_of(d)
+        if name and rate is not None:
+            items.append((rate_num(rate), str(name)))
+    items.sort(reverse=True)
+    out = []
+    for _, nm in items:
+        if nm not in out:
+            out.append(nm)
+    return out[:n]
+
+
+def enrich_leaders(rows):
+    """테마 상세 API를 호출해 테마별 주도주(상승률 상위 3종목)를 채운다."""
+    templates = [
+        f"{M}/api/stocks/theme/{{no}}?page=1&pageSize=20",
+        f"{M}/api/stocks/theme/{{no}}/stocks?page=1&pageSize=20",
+        f"{M}/api/theme/{{no}}?page=1&pageSize=20",
+    ]
+    working = None
+    for i, r in enumerate(rows):
+        if r.get("no") in (None, ""):
+            continue
+        for t in ([working] if working else templates):
+            try:
+                data = jget(t.format(no=r["no"]))
+            except Exception as ex:  # noqa: BLE001
+                DEBUG.append(f"leaders 실패({t.split('/api')[1][:30]}): {type(ex).__name__}: {ex}")
+                continue
+            names = leaders_from(data)
+            if names:
+                r["stocks"], working = names, t
+                break
+            DEBUG.append(f"leaders: 응답은 왔으나 종목 없음. 샘플={json.dumps(data, ensure_ascii=False)[:500]}")
+        if i == 0 and not working:
+            return  # 첫 테마에서 맞는 주소를 못 찾으면 나머지는 시도하지 않는다
 
 
 def fetch_themes(limit=10):
@@ -195,6 +235,10 @@ def fetch_themes(limit=10):
             data = jget(url)
             rows = themes_from_json(data, limit)
             if rows:
+                try:
+                    enrich_leaders(rows)
+                except Exception as ex:  # noqa: BLE001
+                    DEBUG.append(f"leaders 예외: {type(ex).__name__}: {ex}")
                 return rows
             DEBUG.append(f"themes: {url} 응답은 왔지만 테마 항목 없음. 샘플={json.dumps(data, ensure_ascii=False)[:900]}")
         except Exception as ex:  # noqa: BLE001
