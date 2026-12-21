@@ -177,7 +177,8 @@ def themes_from_json(obj, limit):
                         n = first(sd, NAME_KEYS)
                         if n and str(n) not in stocks:
                             stocks.append(str(n))
-        code = first(d, ["themeNo", "themeId", "groupNo", "no", "id"])
+        if not rows:
+            DEBUG.append("themes 첫 항목 원본=" + json.dumps(d, ensure_ascii=False)[:700])
         rows.append({"name": str(name), "rate": fmt_rate(rate), "stocks": stocks[:3], "url": f"{NEW}/market/stock/kr/theme"})
     rows.sort(key=lambda r: rate_num(r["rate"]), reverse=True)
     return rows[:limit]
